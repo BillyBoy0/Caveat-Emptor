@@ -1,0 +1,42 @@
+/* Plugin Amazon : ce que l'extension retire.
+   Les annonces sont masquées dès l'affichage (sans clignotement) ; le reste est repéré par tri.js. */
+[data-plugin-amazon="cache"],
+.s-main-slot .AdHolder,
+.s-main-slot [data-cy="certification-recipe"],
+/* Fiche produit : carrousels et encarts sponsorisés, « Choix d'Amazon », « N°1 des ventes »,
+   « Marque de qualité » (badge d'Amazon du même genre) et l'encart « S'inscrire à Prime ». */
+#dp [id^="sims-sponsoredProducts"],
+#dp #brandSnapshot_feature_div,
+#dp [id^="primeDPUpsell"],
+/* « Plans d'assurance : Disponible » : l'assurance est refusée d'office (voir tri.js). */
+#dp #dynamicInsurancePlanInfoFeature_feature_div,
+#dp [id^="sp_detail"],
+#dp [id^="ape_Detail_"],
+#dp [data-cel-widget^="multi-brand"],
+#dp #cr-ADPlaceholder,
+#dp #acBadge_feature_div,
+#dp #zeitgeistBadge_feature_div,
+#dp [data-cel-widget^="sp-desktop"],
+/* Panier et fenêtre « Ajouté au panier » : bannière de paiement en plusieurs fois (« 4X Carte Bancaire »). */
+#sc-new-upsell,
+#sw-maple,
+/* Panier : badges « Offre Black Friday » et « #1 Meilleure vente » sur les lignes d'articles,
+   et sur les cartes « Enregistré pour plus tard ». */
+:is(#sc-active-cart, #sc-saved-cart) li:has(> .a-list-item > [data-csa-c-content-id="deals-badge"]),
+:is(#sc-active-cart, #sc-saved-cart) [data-csa-c-content-id="deals-badge"],
+:is(#sc-active-cart, #sc-saved-cart) [data-csa-c-content-id="best-seller-badge"],
+/* Panier, colonne de droite : « 3 mois de Prime pour seulement 3,99 € » et son bouton « Rejoignez Prime et payez »
+   (relevé du 2026-11-23 sur le compte de Cyril). Jamais le bloc qui porterait le panier ou son bouton de commande. */
+[cel_widget_id^="prime-spc-osu-widget-card_cart-page-prime-upsell"]:not(:has(#sc-buy-box, #sc-active-cart)),
+[data-csa-c-slot-id^="cart-page-prime-upsell"]:not(:has(#sc-buy-box, #sc-active-cart)),
+/* Récapitulatif avant paiement : l'offre Prime proposée une seconde fois. */
+#prime-spc-stripe-recommendations:not(:has(#placeOrder)),
+/* Prix barrés sous chaque couleur ou taille : référence inconnue, donc pas une baisse prouvée. */
+#dp [id*="twister"] .a-text-price[data-a-strike="true"] {
+  display: none !important;
+}
+
+/* Page Prime entre le panier et le paiement : masquée le temps que tri.js clique « Non, merci ». */
+html[data-caveat-prime] body {
+  visibility: hidden !important;
+}
