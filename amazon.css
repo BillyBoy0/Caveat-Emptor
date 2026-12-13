@@ -1,14 +1,20 @@
+/* Caveat Emptor, © 2026 Cyril Neau. Licence GNU GPL v3 uniquement : https://www.gnu.org/licenses/gpl-3.0.html */
 /* Plugin Amazon : ce que l'extension retire.
    Les annonces sont masquées dès l'affichage (sans clignotement) ; le reste est repéré par tri.js. */
+/* Pendant la pause de 30 minutes (menu de l'extension), tri.js marque la page et plus rien n'est masqué. */
+html:not([data-caveat-pause]) {
 [data-plugin-amazon="cache"],
-.s-main-slot .AdHolder,
+/* Une fiche sponsorisée qui mérite sa place (data-caveat-pub="gardee", voir tri.js) reste affichée, sans sa mention. */
+.s-main-slot .AdHolder:not([data-caveat-pub="gardee"]),
+.s-main-slot [data-caveat-pub="non"],
 .s-main-slot [data-cy="certification-recipe"],
 /* Fiche produit : carrousels et encarts sponsorisés, « Choix d'Amazon », « N°1 des ventes »,
    « Marque de qualité » (badge d'Amazon du même genre) et l'encart « S'inscrire à Prime ». */
 #dp [id^="sims-sponsoredProducts"],
 #dp #brandSnapshot_feature_div,
 #dp [id^="primeDPUpsell"],
-/* « Plans d'assurance : Disponible » : l'assurance est refusée d'office (voir tri.js). */
+/* « Plans d'assurance : Disponible » : simple annonce. L'assurance se choisit dans le panneau qui s'ouvre après
+   « Ajouter au panier », où tri.js ajoute son conseil (annoterAssurance). */
 #dp #dynamicInsurancePlanInfoFeature_feature_div,
 #dp [id^="sp_detail"],
 #dp [id^="ape_Detail_"],
@@ -35,8 +41,98 @@
 #dp [id*="twister"] .a-text-price[data-a-strike="true"] {
   display: none !important;
 }
+}
 
 /* Page Prime entre le panier et le paiement : masquée le temps que tri.js clique « Non, merci ». */
 html[data-caveat-prime] body {
   visibility: hidden !important;
+}
+
+/* Menu « Comptes et listes » : « Votre compte Amazon Prime » souligné du bleu de l'extension, pour retrouver vite la page
+   où l'on quitte Prime (demandé par Cyril le 2026-12-10 ; lien relevé sur son compte le même jour). Le soulignement
+   reste bleu au survol, quand Amazon passe le texte en orange. */
+html:not([data-caveat-pause]) a.nav-link[href^="/gp/primecentral"] .nav-text {
+  text-decoration-line: underline !important;
+  text-decoration-color: #005ce6 !important;
+  text-decoration-thickness: 2px !important;
+  text-underline-offset: 3px;
+}
+
+/* Écran de confirmation de la résiliation, arrivé par le bouton de l'extension pendant un essai. Une seconde après
+   l'arrivée, l'extension ouvre « Annuler lors du renouvellement » : la ligne s'éclaire un instant du bleu de l'extension,
+   comme sous un doigt, et le bouton d'Amazon qui confirme ce choix (« Se termine le … ») apparaît en douceur. Juste
+   après, le bleu de l'extension le remplit de gauche à droite et un reflet le traverse : l'extension montre qu'elle a
+   fait le tour de magie (Cyril, 2026-12-11). */
+.a-accordion-row[data-caveat-clic] {
+  animation: caveat-clic .9s ease-out;
+}
+@keyframes caveat-clic {
+  from {
+    background-color: #d6e4ff;
+    box-shadow: inset 0 0 0 2px #005ce6;
+  }
+}
+.a-button[data-caveat-bouton] {
+  position: relative;
+  overflow: visible !important; /* Amazon coupe ce qui dépasse de ses boutons : le hibou doit dépasser */
+  background-color: transparent !important;
+  background-image: linear-gradient(90deg, #005ce6 0 46%, #8ab4ff 48%, #fff 49.5%, #ffd814 51.5% 100%) !important;
+  background-size: 220% 100% !important;
+  background-position: 100% 0;
+  animation: caveat-apparait .45s ease-out, caveat-bleuit .7s .6s ease-in-out both;
+}
+.a-button[data-caveat-bouton]:hover {
+  filter: brightness(.92);
+}
+.a-button[data-caveat-bouton] .a-button-inner {
+  position: relative;
+  overflow: hidden;
+  border-radius: inherit;
+  background: none !important;
+  box-shadow: none !important;
+}
+.a-button[data-caveat-bouton] .a-button-text {
+  animation: caveat-texte .35s .85s both;
+}
+/* Le reflet : une bande claire en biais qui passe une fois, quand le bouton est devenu bleu. Il est coupé par
+   l'intérieur du bouton, pour que le hibou (tri.js, plugin-amazon-coucou) puisse dépasser du bord. */
+.a-button[data-caveat-bouton] .a-button-inner::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 45%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .55), transparent);
+  pointer-events: none;
+  animation: caveat-reflet .8s 1.3s ease-out both;
+}
+@keyframes caveat-apparait {
+  from {
+    opacity: 0;
+    transform: scale(.9);
+  }
+}
+@keyframes caveat-bleuit {
+  from {
+    background-position: 100% 0;
+    border-color: #fcd200;
+  }
+  to {
+    background-position: 0 0;
+    border-color: #005ce6;
+  }
+}
+@keyframes caveat-texte {
+  to {
+    color: #fff;
+  }
+}
+@keyframes caveat-reflet {
+  from {
+    left: -60%;
+  }
+  to {
+    left: 120%;
+  }
 }

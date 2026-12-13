@@ -1,3 +1,4 @@
+// Caveat Emptor, © 2026 Cyril Neau. Licence GNU GPL v3 uniquement : https://www.gnu.org/licenses/gpl-3.0.html
 // Caveat Emptor (ex-Plugin Amazon), v0.8 : sur amazon.fr, trie les recherches par moyenne des commentaires client, retire les annonces,
 // les fausses réductions et les mentions qui poussent à acheter (choix validés par Cyril le 2026-11-21).
 // Sur la fiche, compare aussi le prix avec Amazon Allemagne, Italie et Espagne, livraison comprise (comparer.js).
@@ -5,6 +6,12 @@
 // v0.9 (2026-11-26) : encart Prime du panier et articles mis de côté nettoyés.
 // Suite (2026-11-27) : logo détouré, courbe Keepa complète dans le bandeau, ligne Europe qui se tait sans prix lu.
 // v0.10 (2026-11-27) : courbe Keepa plus haute, avec leur légende et leur logo, et une règle orange qui suit la souris.
+// Pour la 0.11 (2026-12-10) : au paiement, l'option de livraison avec essai Prime reste, avec son prix après l'essai
+// et le hibou qui donne l'astuce de la résiliation.
+// Pour la 0.11 (2026-12-11) : un menu sur l'icône de l'extension (menu.html), avec une pause de 30 minutes.
+// Pour la 0.11 (2026-12-12) : au paiement, le crédit n'est plus caché, sauf « Option Crédit » à 15 % quand la même
+// est proposée à 0 % juste à côté. L'assurance n'est plus refusée d'office : le hibou donne un conseil dans son panneau.
+// Préférences du menu (2026-12-12) : tri, suggestions, cookies, bandeau sous le prix et Google Lens s'éteignent.
 // Règles du tri (rapport de recherche du 2026-11-20) :
 //  - n'agir que si l'adresse ne porte aucun tri, c'est-à-dire tant que personne n'a choisi ;
 //  - recharger avec location.replace, pour que « Retour » ne ramène pas sur la page non triée ;
@@ -16,7 +23,8 @@
   // « Moyenne des commentaires client » (choisi le 2026-11-21 : sur 8 recherches, annonces retirées, 97 % de résultats
   // pertinents contre 86 % pour « Mis en avant » et 70 % pour « Meilleures ventes », et presque pas de marques Amazon).
   const TRI = 'review-rank';
-  const estRecherche = (u) => /^\/s(\/|$)/.test(u.pathname);
+  // Depuis Google, la recherche porte un mot devant le /s (« /flare-audio-calmer/s?k=… », vu le 2026-12-05) : elle compte aussi.
+  const estRecherche = (u) => /^\/(?:[^/]+\/)?s(\/|$)/.test(u.pathname);
   const cleDe = (u) => (u.searchParams.get('k') || u.searchParams.get('rh') || '').trim().toLowerCase() || 'recherche';
 
   // Mémoire de l'extension, rangée dans Chrome, hors de portée des pages d'Amazon (Cyril, 2026-11-22 : avant, elle était
@@ -24,6 +32,7 @@
   // de Chrome, « local » reste. Lus une fois au chargement de la page, puis tenus à jour ici et dans Chrome.
   // Jamais rien d'envoyé ailleurs.
   const memoire = { session: {}, local: {} };
+  let pause = false; // « Mettre en pause 30 minutes », dans le menu de l'extension (menu.js) : sur cette page, elle ne fait rien
   let sessionOk = false; // faux si le carnet de session n'a pas pu être ouvert : les garde-fous s'abstiennent alors d'agir
   const carnet = (c) => { try { return globalThis.chrome?.runtime?.id ? chrome.storage[c] : null; } catch { return null; } };
   const ranger = (c, objet) => { try { return carnet(c)?.set(objet).catch(() => {}) || Promise.resolve(); } catch { return Promise.resolve(); } };
@@ -32,6 +41,10 @@
   const lireLocal = (nom) => memoire.local[nom] ?? null;
   const ecrireLocal = (nom, v) => { memoire.local[nom] = v; return ranger('local', { [nom]: v }); };
   const oublierLocal = (nom) => { delete memoire.local[nom]; try { carnet('local')?.remove(nom).catch(() => {}); } catch { /* rien */ } };
+  // Préférences du menu de l'extension (menu.js, Cyril, 2026-12-12) : suggestions, cookies, bandeau, lens.
+  // Le tri n'en fait plus partie depuis le 2026-12-13 (Cyril) : il est toujours posé.
+  // Tout est allumé tant que la personne n'a rien éteint.
+  const pref = (nom) => lireLocal('preferences')?.[nom] !== false;
 
   async function chargerMemoire() {
     try { memoire.local = (await carnet('local')?.get(null)) || {}; } catch { /* extension rechargée : carnet vide */ }
@@ -64,6 +77,7 @@
   }
 
   function verifier() {
+    if (pause) return;
     const u = new URL(location.href);
     if (!estRecherche(u)) return;
     const cle = cleDe(u);
@@ -153,6 +167,7 @@
 
   function cookiesPublicitaires() {
     if (location.pathname.startsWith(PREFS_COOKIES)) return refuserSurPagePrefs();
+    if (!pref('cookies')) return; // « Refuser les cookies à ma place » éteint : pas de bandeau non plus
     if (cookiesPubVus || window.top !== window || /^\/(checkout|ap|gp\/buy)\//.test(location.pathname)) return;
     cookiesPubVus = true;
     verifierCookiesPub();
@@ -270,8 +285,8 @@
   }
 
   function nettoyer() {
-    if (!document.body) return;
-    refuserCookies();
+    if (pause || !document.body) return;
+    if (pref('cookies')) refuserCookies();
     cookiesPublicitaires();
     const u = new URL(location.href);
     if (estPagePrime(u)) return passerPagePrime();
@@ -279,6 +294,9 @@
     if (estFiche(u)) { nettoyerFiche(); return retirerRelances(); }
     if (estPanier(u)) { retirerSponsorises(); nettoyerPanier(); return retirerRelances(); }
     if (estPaiement(u)) return nettoyerPaiement();
+    if (/^\/(gp\/primecentral|mc)(\/|$)/.test(u.pathname)) return proposerFinEssai();
+    if (/\/yourmembershipsandsubscriptions(\/|$)/.test(u.pathname)) return proposerFinEssaiAdhesions();
+    if (u.pathname.startsWith('/mm/pipeline/cancellation')) return suivreCircuit();
     if (!estRecherche(u)) return;
     retirerRelances();
     const zone = document.querySelector('.s-main-slot');
@@ -286,21 +304,30 @@
     retirerAnnonces(zone);
     retirerEncarts(zone);
     for (const carte of zone.querySelectorAll('[data-component-type="s-search-result"]')) nettoyerCarte(carte);
+    rangerPubsMeritantes(zone);
     descendreSignales(zone);
   }
 
   // Les produits signalés (drapeau rouge) passent en bas de la page, après les autres résultats,
   // dans leur ordre d'origine. Seulement dans la page affichée : Amazon charge les pages suivantes à part.
+  // Les produits sans vendeur (2026-12-13) passent après eux, tout en bas.
   // Une fois rangés, rien ne bouge plus, donc pas de boucle avec l'observateur.
+  function enBas(c) { return c.hasAttribute('data-plugin-amazon-signale') || c.hasAttribute('data-caveat-sans-vendeur'); }
   function descendreSignales(zone) {
     const cartes = [...zone.querySelectorAll(':scope > [data-component-type="s-search-result"]')];
-    const sains = cartes.filter((c) => !c.hasAttribute('data-plugin-amazon-signale'));
+    const sains = cartes.filter((c) => !enBas(c));
     const dernier = sains[sains.length - 1];
     if (!dernier) return;
-    const signales = cartes.filter((c) => c.hasAttribute('data-plugin-amazon-signale'));
-    if (!signales.some((c) => dernier.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING)) return;
+    const voulu = [
+      ...cartes.filter((c) => c.hasAttribute('data-plugin-amazon-signale') && !c.hasAttribute('data-caveat-sans-vendeur')),
+      ...cartes.filter((c) => c.hasAttribute('data-caveat-sans-vendeur')),
+    ];
+    const actuel = cartes.filter(enBas);
+    const enPlace = actuel.every((c, i) => c === voulu[i])
+      && !actuel.some((c) => dernier.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING);
+    if (enPlace) return;
     let ancre = dernier;
-    for (const c of signales) { ancre.after(c); ancre = c; }
+    for (const c of voulu) { ancre.after(c); ancre = c; }
   }
 
   // Encarts « Sponsorisé » sans identifiant connu (lots « achetés ensemble », images de marque, carrousels du panier…) :
@@ -319,14 +346,19 @@
   // « Fréquemment achetés ensemble », « ont également acheté », « Meilleures ventes dans cette catégorie »…
   // Leurs prix gardent en plus les fausses réductions. On garde l'historique, qui ne montre que ce qu'on a déjà vu.
   const HISTORIQUE = /Reprenez là où|Derniers articles (vus|consultés)/i;
+  // « Cacher les suggestions » éteint dans les préférences : elles restent, et leurs prix suivent la même règle que
+  // l'historique. Les encarts sponsorisés partent toujours (retirerSponsorises, amazon.css).
   function retirerRelances() {
-    for (const bloc of document.querySelectorAll('[id^="sims-simsContainer"], [id^="sims-productBundle"], [id^="sims-discoveryAndInspiration"], #smart-wagon-recommendations-atf, #smart-wagon-recommendations-btf')) cacher(bloc);
+    const cacherSuggestions = pref('suggestions');
+    for (const bloc of document.querySelectorAll('[id^="sims-simsContainer"], [id^="sims-productBundle"], [id^="sims-discoveryAndInspiration"], #smart-wagon-recommendations-atf, #smart-wagon-recommendations-btf')) {
+      if (cacherSuggestions) cacher(bloc); else nettoyerHistorique(bloc);
+    }
     // Amazon pose data-cel-widget après coup, en recopiant cel_widget_id : on lit les deux, sinon un encart arrivé
     // avant son attribut passe entre les mailles (« Offres sur vos articles favoris » vu dans le panier, 2026-11-27).
     for (const bloc of document.querySelectorAll('[data-cel-widget^="p13n-desktop-carousel"], [data-cel-widget^="p13n-desktop-list"], [cel_widget_id^="p13n-desktop-carousel"], [cel_widget_id^="p13n-desktop-list"]')) {
       if (bloc.hasAttribute('data-plugin-amazon')) continue;
       const titre = bloc.querySelector('h1, h2, h3, .a-carousel-heading')?.textContent || '';
-      if (titre && !HISTORIQUE.test(titre)) cacher(bloc); // sans titre, le carrousel n'est pas fini de charger : on repassera
+      if (titre && cacherSuggestions && !HISTORIQUE.test(titre)) cacher(bloc); // sans titre, le carrousel n'est pas fini de charger : on repassera
       else if (titre) nettoyerHistorique(bloc);
     }
     // Dans le panier, le cadre de la colonne de droite resterait vide une fois sa liste retirée.
@@ -356,10 +388,68 @@
   }
 
   // Annonces : classe AdHolder (fiches, bannières de marque), et blocs portant la mention « Sponsorisé ».
+  // Les fiches sponsorisées de la grille ne sont pas retirées ici : elles passent par rangerPubsMeritantes,
+  // qui garde celles qui méritent leur place (voir plus bas). En attendant, data-caveat-pub="non" les masque.
+  const estFicheGrille = (el) => el?.matches('.s-main-slot > [data-component-type="s-search-result"]');
   function retirerAnnonces(zone) {
-    for (const el of zone.querySelectorAll('.AdHolder')) cacher(el.closest('.s-result-item') || el);
+    const blocs = new Set();
+    for (const el of zone.querySelectorAll('.AdHolder')) blocs.add(el.closest('.s-result-item') || el);
     const mentions = document.evaluate(".//*[normalize-space(text())='Sponsorisé']", zone, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-    for (let i = 0; i < mentions.snapshotLength; i++) cacher(mentions.snapshotItem(i).closest('.s-result-item'));
+    for (let i = 0; i < mentions.snapshotLength; i++) blocs.add(mentions.snapshotItem(i).closest('.s-result-item'));
+    for (const bloc of blocs) {
+      if (!bloc) continue;
+      if (!estFicheGrille(bloc)) { cacher(bloc); continue; }
+      if (!bloc.hasAttribute('data-caveat-pub')) bloc.setAttribute('data-caveat-pub', 'non');
+    }
+  }
+
+  // Une fiche sponsorisée reste quand elle mérite sa place sans payer : au moins 50 avis, et une note au moins
+  // égale à la note médiane des résultats normaux de la page. Elle perd sa mention « Sponsorisé » et se range
+  // parmi les autres selon sa note. Si le même produit est déjà dans les résultats normaux, elle part (pas de doublon).
+  // Mesure du 2026-12-10 sur 8 recherches : 59 produits sponsorisés en page 1, 53 absents des résultats normaux
+  // des pages 1 à 3, dont 6 qui passaient cette barre. Décision attendue jusqu'à la fin du chargement de la page :
+  // avant, la liste des résultats normaux est incomplète.
+  // Repassé à chaque nettoyage, sans rien déplacer quand la place est déjà la bonne (pas de boucle avec l'observateur).
+  function rangerPubsMeritantes(zone) {
+    const pubs = [...zone.querySelectorAll(':scope > [data-caveat-pub]')];
+    if (!pubs.length) return;
+    for (const p of pubs) {
+      for (const m of p.querySelectorAll('.puis-sponsored-label-text')) cacher(m.closest('.a-row') || m);
+    }
+    if (document.readyState === 'loading') return;
+    const visible = (c) => !c.hasAttribute('data-plugin-amazon') && !c.hasAttribute('data-caveat-pub');
+    const normales = [...zone.querySelectorAll(':scope > [data-component-type="s-search-result"]')].filter(visible);
+    const notes = normales.filter((c) => !enBas(c))
+      .map(noteCarte).filter((n) => n != null).sort((a, b) => a - b);
+    if (!notes.length) return;
+    const mediane = notes[Math.floor(notes.length / 2)];
+    const presents = new Set(normales.map((c) => c.dataset.asin));
+    for (const p of pubs) {
+      const note = noteCarte(p);
+      const merite = !p.hasAttribute('data-plugin-amazon') && note != null && note >= mediane
+        && nombreAvis(p) >= 50 && !presents.has(p.dataset.asin);
+      p.setAttribute('data-caveat-pub', merite ? 'gardee' : 'non');
+      if (merite) placerSelonNote(p, note, normales);
+    }
+  }
+
+  // Place la fiche au rang que lui donne sa note : derrière autant de résultats normaux (sans drapeau) qu'il y en a
+  // de notés au moins aussi bien qu'elle. Compter plutôt que chercher le premier moins bien noté, car l'ordre
+  // « Moyenne des commentaires client » d'Amazon n'est pas strictement rangé par note (« cafetière », 2026-12-10 :
+  // un 4,3 en tête de page). Ne touche à rien si elle y est déjà.
+  function placerSelonNote(fiche, note, normales) {
+    const sains = normales.filter((c) => !enBas(c));
+    const devant = sains.filter((c) => (noteCarte(c) ?? 0) >= note).length;
+    const voisin = (el, sens) => {
+      for (let e = el[sens]; e; e = e[sens]) if (sains.includes(e)) return e;
+      return null;
+    };
+    if (devant === 0) {
+      if (sains[0] && voisin(fiche, 'nextElementSibling') !== sains[0]) sains[0].before(fiche);
+    } else {
+      const apres = sains[devant - 1];
+      if (voisin(fiche, 'previousElementSibling') !== apres) apres.after(fiche);
+    }
   }
 
   // Carrousels glissés entre les résultats (« Bonnes évaluations », vidéos, recommandations…).
@@ -422,6 +512,11 @@
     if (carte.hasAttribute('data-plugin-amazon')) return;
     const avis = nombreAvis(carte);
     if (avis < 30) return cacher(carte);
+    // Sans vendeur (Cyril, 2026-12-13) : ni prix, ni « Aucune offre mise en avant … € » (relevé du 2026-12-13,
+    // « casque bluetooth sans fil » trié par note : Sony WH-1000XM3, Bose QC35 II). Ce sont souvent d'anciens modèles
+    // très bien notés que plus personne ne vend : le tri par note les ferait monter en tête. Ils passent tout en bas.
+    carte.toggleAttribute('data-caveat-sans-vendeur', !carte.querySelector('.a-price')
+      && !/\d,\d{2}\s?€/.test(carte.querySelector('[data-cy="secondary-offer-recipe"]')?.textContent || ''));
     const raisons = [];
     if (avis < 50) raisons.push(RAISONS.peu(avis));
     if (noteCarte(carte) >= 5) raisons.push(RAISONS.parfaiteCarte());
@@ -936,7 +1031,6 @@
   }
 
   let abonnementVerifie = false;
-  let dernierRefus = 0;
   function nettoyerFiche() {
     // Fausse réduction : même règle que dans les résultats.
     const zonePrix = document.querySelector('#corePriceDisplay_desktop_feature_div');
@@ -966,8 +1060,8 @@
 
     retirerSponsorises();
     drapeauFiche();
-    lienHistorique();
-    boutonLens();
+    if (pref('bandeau')) lienHistorique(); // préférences : « Afficher le bandeau sous le prix »
+    if (pref('lens')) boutonLens(); // et « Afficher le bouton Google Lens sur la photo »
 
     // Urgence : « Il ne reste plus que 5 exemplaire(s) », « Commandez dans les 4 h 1 min ».
     const dispo = document.querySelector('#availability');
@@ -988,16 +1082,11 @@
       }
     }
 
-    // Assurance proposée après « Ajouter au panier » (« Protection Produit ») : refusée d'office, l'article entre
-    // directement au panier (Amazon ne l'y met qu'après un choix). Choix de Cyril du 2026-11-21 : remplacement payé
-    // en chèque cadeau Amazon, exclusions larges (négligence, aspect, appareil non rendu), et l'UFC-Que Choisir
-    // juge qu'on peut se passer de ces contrats. Un seul clic par ouverture du panneau (jamais deux ajouts).
-    // Amazon garde plusieurs versions du bouton (« -eu-enhanced », « -ld »…) : on prend celle qui est affichée.
-    const nonMerci = [...document.querySelectorAll('[id^="attachSiNoCoverage"], [id^="siNoCoverage"]')]
-      .find((e) => !e.id.endsWith('-announce') && e.offsetWidth > 0);
-    if (nonMerci && Date.now() - dernierRefus > 3000) {
-      dernierRefus = Date.now();
-      (nonMerci.querySelector('input') || nonMerci).click();
+    // Assurance proposée après « Ajouter au panier » (« Protection Produit ») : refusée d'office du 2026-11-21 au
+    // 2026-12-12. Depuis, l'acheteur choisit lui-même, pour ne pas déranger ceux qui aiment la prendre (Cyril), et
+    // l'extension donne un conseil à côté de « Protégez ce produit : » (annoterAssurance).
+    for (const libelle of document.querySelectorAll('[id^="attach-warranty-container"] .a-color-secondary')) {
+      if (/^\s*Protégez ce produit/i.test(libelle.textContent || '') && libelle.offsetWidth > 0) annoterAssurance(libelle);
     }
 
     // Paiement en plusieurs fois (« Ou payez en plusieurs fois. Voir ») : un crédit proposé sous le prix.
@@ -1141,34 +1230,37 @@
   }
 
   // Récapitulatif avant paiement (« Passez votre commande ») : Prime revient (encart retiré par amazon.css, et option
-  // de livraison Prime), avec un crédit Cofidis, un compte à rebours et « X achetés au cours du mois dernier ».
+  // de livraison Prime, annotée), avec un compte à rebours et « X achetés au cours du mois dernier ».
   const BLOCS_PAIEMENT = '#placeOrder, #subtotals, #checkout-delivery-address-panel, #checkout-payment-option-panel';
-  const MOYEN_DE_PAIEMENT = '#payment-option-text-default, #selected-payment-method-_default';
   function nettoyerPaiement() {
-    // Crédit : « Paiement en plusieurs fois disponible avec Cofidis » et « Ou Sélectionnez une option de financement ».
-    // Contrôlés aussi par leur texte, pour ne jamais cacher le moyen de paiement choisi ni son lien « Modifier ».
-    for (const el of document.querySelectorAll('#best-installment-plan-messages-payment-summary, #best-installment-plan-offer-message')) {
-      if (!el.querySelector(MOYEN_DE_PAIEMENT) && /plusieurs fois|Cofidis|financement|mensualit/i.test(el.textContent || '')) cacher(el);
-    }
-    const financement = document.querySelector('#change-payment-plan-redirect-to-psp');
-    if (financement && /financement|plusieurs fois/i.test(financement.textContent || '')) {
-      const ligne = financement.parentElement;
-      const seule = ligne && (ligne.textContent || '').trim().length < 60 && !ligne.querySelector(MOYEN_DE_PAIEMENT);
-      cacher(seule ? ligne : financement);
+    // Payer en plusieurs fois reste possible depuis le 2026-12-12 : « Paiement en plusieurs fois disponible avec
+    // Cofidis » et « Ou Sélectionnez une option de financement » ne sont plus cachés, pour ne pas déranger ceux qui
+    // aiment payer ainsi (Cyril : retirer seulement les vraies arnaques). Une seule exception, dans la liste des moyens
+    // de paiement : « Option Crédit avec Cofidis » part quand « Option Crédit Unique » est proposée à 0 % juste à côté.
+    // Relevé du 2026-12-12 sur un panier de 899,99 € : l'une à TAEG fixe 15 % (jusqu'à 208 € d'intérêts sur 36 mois),
+    // l'autre à 0 % sur les mêmes durées, et le 4 fois par carte à 0 €. Seule, l'Option Crédit reste. Choisie, aussi.
+    const liste = document.querySelector('[data-testid="boxGroup"]');
+    if (liste) {
+      const modes = [...liste.querySelectorAll('[data-testid^="boxGroup-item-"]')];
+      const nom = (m) => (m.querySelector('[data-testid$="-keyboard-pressable"]')?.getAttribute('aria-label') || '').trim();
+      const credit = modes.find((m) => /^Option Crédit avec Cofidis$/i.test(nom(m)));
+      const gratuite = modes.find((m) => /^Option Crédit Unique/i.test(nom(m))
+        && /(?<![\d,.])0\s?%\s*d.int[ée]r[êe]ts|sans frais/i.test(m.textContent || '')); // texte collé au nom : pas de \b
+      if (credit && gratuite && !credit.querySelector('[data-testid^="selected-"]')) cacher(credit);
     }
 
-    // Option de livraison « Livraison Prime gratuite » : la choisir lance l'essai Prime. On remonte de la pastille
-    // jusqu'à la ligne de son bouton radio. Jamais si elle est cochée, ni si c'était la seule option.
+    // Option de livraison « Livraison Prime gratuite » : la choisir lance l'essai Prime. Elle reste depuis le 2026-12-10,
+    // parce que c'est un choix de l'acheteur (Cyril : « ça reste des choix conscients de l'acheteur »), mais le prix
+    // d'après l'essai est écrit à côté, avec le hibou et son astuce (annoterEssaiPrime). On remonte de la pastille
+    // jusqu'à la ligne de son bouton radio. Sans bouton radio, ce n'est pas un choix mais une publicité : elle part.
     const pastille = document.querySelector('#isoa-badge-text');
     if (pastille) {
       let ligne = pastille;
       while (ligne.parentElement && ligne.parentElement !== document.body
         && ligne.parentElement.querySelectorAll('input[type="radio"]').length <= 1
         && !ligne.parentElement.querySelector(BLOCS_PAIEMENT)) ligne = ligne.parentElement;
-      const radio = ligne.querySelector('input[type="radio"]');
-      const autres = (ligne.parentElement?.querySelectorAll('input[type="radio"]').length || 0) > 1;
-      if (radio && !radio.checked && autres) cacher(ligne);
-      else if (!radio) cacher(pastille);
+      if (ligne.querySelector('input[type="radio"]')) annoterEssaiPrime(pastille);
+      else cacher(pastille);
     }
 
     // Compte à rebours sous la date (« Livraison 26 nov. 2026 si vous commandez dans les 2 h et 23 min ») :
@@ -1184,6 +1276,236 @@
       while (cible.parentElement && (cible.parentElement.textContent || '').trim() === t) cible = cible.parentElement;
       cacher(cible);
     }
+  }
+
+  // Prix de Prime après l'essai, écrit à la main d'après la page Prime d'amazon.fr (« Après l'essai GRATUIT de 30 jours,
+  // Prime coûte seulement 6,99 €/mois », relevé du 2026-11-20) : à corriger si Amazon change son prix.
+  // Texte et astuce choisis par Cyril le 2026-12-10.
+  const APRES_ESSAI = 'gratuit 30 jours, puis 6,99 €/mois';
+  const ASTUCE_ESSAI = "Astuce : sur la quasi-totalité des sites, quand vous résiliez juste après avoir signé un essai gratuit, il restera quand même actif jusqu'à la fin.";
+
+  // À côté de la pastille de l'essai Prime : le prix après l'essai, puis le hibou avec son astuce (creerHibou).
+  function annoterEssaiPrime(pastille) {
+    if (pastille.nextElementSibling?.localName === 'plugin-amazon-essai') return;
+    pastille.after(creerHibou('plugin-amazon-essai', APRES_ESSAI, ASTUCE_ESSAI));
+  }
+
+  // Panneau d'assurance « Protection Produit » (relevé du 2026-12-12 sur le compte de Cyril, ordinateur portable :
+  // assureur Assurant Europe Insurance, 2 ans contre la casse et les pannes que le fabricant ne couvre pas, chèque
+  // cadeau Amazon si l'appareil est irréparable). Textes choisis par Cyril le 2026-12-12.
+  const MENTION_ASSURANCE = 'pannes déjà couvertes 2 ans par la loi';
+  const ASTUCE_ASSURANCE = "Vérifiez d'abord votre carte bancaire et votre assurance habitation : elles couvrent peut-être déjà la casse. Sinon, elle peut valoir le coup si l'appareil passe entre les mains d'enfants ou voyage beaucoup.";
+  function annoterAssurance(libelle) {
+    if (libelle.nextElementSibling?.localName === 'plugin-amazon-assurance') return;
+    libelle.after(creerHibou('plugin-amazon-assurance', MENTION_ASSURANCE, ASTUCE_ASSURANCE));
+  }
+
+  // Mention entre parenthèses, puis le hibou de l'extension avec une petite bulle « … ». Au survol (ou au clavier),
+  // la bulle de la page affiche l'astuce.
+  function creerHibou(balise, mention, astuce) {
+    const hote = document.createElement(balise);
+    const ombre = hote.attachShadow({ mode: 'closed' });
+    ombre.innerHTML = `
+      <style>
+        :host { all: initial; display: inline-flex; align-items: center; vertical-align: middle; margin-left: 6px; }
+        .prix { font: 14px/1.4 "Amazon Ember", Arial, sans-serif; color: #0f1111; }
+        /* Le hibou blanc dans un rond du bleu de l'extension, et sa bulle « … » posée en haut à droite. */
+        .hibou { position: relative; display: block; flex: none; width: 24px; height: 24px; margin: 2px 14px 0 7px;
+                 cursor: help; outline: none; }
+        .rond { display: block; width: 24px; height: 24px; border-radius: 50%; background: #005ce6; }
+        .rond img { display: block; width: 20px; height: 20px; margin: 2px; }
+        .dit { position: absolute; left: 16px; top: -9px; width: 18px; height: 14px; }
+        .hibou:focus-visible .rond { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #005ce6; }
+      </style>
+      <span class="prix">(${mention})</span>
+      <span class="hibou" tabindex="0" role="img" aria-label="${astuce.replace(/"/g, '&quot;')}">
+        <span class="rond"><img src="${LOGO}" alt=""></span>
+        <svg class="dit" viewBox="0 0 18 14" aria-hidden="true">
+          <path d="M4 1h10a3 3 0 0 1 3 3v3.5a3 3 0 0 1-3 3H7.5L3 13.3l1.3-2.8H4a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3z"
+                fill="#fff" stroke="#005ce6" stroke-width="1.4" stroke-linejoin="round"/>
+          <circle cx="5.5" cy="5.75" r="1.1" fill="#005ce6"/><circle cx="9" cy="5.75" r="1.1" fill="#005ce6"/>
+          <circle cx="12.5" cy="5.75" r="1.1" fill="#005ce6"/>
+        </svg>
+      </span>`;
+    const hibou = ombre.querySelector('.hibou');
+    hibou.addEventListener('mouseenter', () => montrerBulle(hibou, astuce));
+    hibou.addEventListener('focus', () => montrerBulle(hibou, astuce));
+    hibou.addEventListener('mouseleave', cacherBulle);
+    hibou.addEventListener('blur', cacherBulle);
+    // Un clic sur le texte ou le hibou ne doit rien choisir à la place de l'acheteur (la pastille de l'essai Prime
+    // est parfois dans l'étiquette de son bouton radio).
+    hote.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+    return hote;
+  }
+
+  // ---------- Quitter l'essai Prime sans le perdre ----------
+  // Relevés du 2026-12-10 sur le compte de Cyril, en essai de 30 jours :
+  //  - « Votre compte Amazon Prime » (/gp/primecentral) : tuiles « Abonnement : Essai de 30 jours », « Date de
+  //    renouvellement », « Gérer ». Le seul bouton de sortie, « Se rétracter des avantages Prime », prévient
+  //    « vous perdrez l'accès à vos avantages Prime » et mène à /mm/pipeline/cancellation ;
+  //  - premier écran : « Si vous annulez, vous perdrez immédiatement l'accès à vos avantages », bouton
+  //    « Continuer la rétractation » ;
+  //  - écran de confirmation : deux choix en accordéon, « Se rétracter aujourd'hui » (ouvert d'office : fin immédiate)
+  //    et « Annuler lors du renouvellement » (replié : Prime reste jusqu'au renouvellement, rien n'est facturé).
+  // Pendant un essai seulement, l'extension ajoute sur la page Prime un bouton qui mène à l'écran de confirmation avec
+  // « Annuler lors du renouvellement » ouvert, et le bouton d'Amazon qui confirme ce choix passe au bleu de
+  // l'extension. Le dernier clic reste à l'acheteur. Un abonné payant peut vouloir se rétracter pour être remboursé :
+  // on ne s'en mêle pas (Cyril, 2026-12-10).
+  const MARQUE_GARDER = '#caveat-garder';
+  const TEXTE_GARDER = "Annuler le renouvellement en gardant l'intégralité de votre essai gratuit";
+
+  function proposerFinEssai() {
+    if (document.querySelector('plugin-amazon-garder')) return;
+    // La tuile « Abonnement » porte un texte seul « Essai de 30 jours », qu'un abonnement payant n'a pas (il peut être
+    // découpé en plusieurs balises). La rangée des tuiles est le premier parent qui contient aussi « Date de
+    // renouvellement » : la page est faite de nombreuses boîtes imbriquées, on remonte donc loin.
+    const net = (e) => (e.textContent || '').replace(/\s+/g, ' ').trim();
+    let rangee = null;
+    const marcheur = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (!rangee && marcheur.nextNode()) {
+      if (!/Essai/i.test(marcheur.currentNode.data)) continue;
+      let e = marcheur.currentNode.parentElement;
+      for (let i = 0; i < 3 && e && !/^Essai de \d+ jours$/i.test(net(e)); i++) e = e.parentElement;
+      if (!e || !/^Essai de \d+ jours$/i.test(net(e)) || !e.getClientRects().length) continue;
+      for (let i = 0; i < 25 && e && e !== document.body; i++, e = e.parentElement) {
+        if (/Date de renouvellement/i.test(net(e))) { rangee = e; break; }
+      }
+    }
+    if (!rangee) return;
+    rangee.after(boutonGarder(document.querySelector('a[href^="/mm/pipeline/cancellation"]'), false));
+  }
+
+  // « Vos adhésions et abonnements » (/hz5/yourmembershipsandsubscriptions, page enregistrée par Cyril le 2026-12-11) : une ligne par abonnement. Celle d'Amazon Prime
+  // affiche « Essai gratuit » pendant l'essai, et à droite les boutons « Se retirer » et « Paramètres d'abonnement
+  // Amazon Prime » : le bouton de l'extension se place sous ce dernier. La ligne est le premier parent de ce bouton qui
+  // contient aussi « Renouvellement » ; s'il en contient plusieurs, c'est la liste entière et on ne fait rien, pour ne
+  // pas prendre l'essai gratuit d'un autre abonnement pour celui de Prime.
+  function proposerFinEssaiAdhesions() {
+    if (document.querySelector('plugin-amazon-garder')) return;
+    const net = (e) => (e.textContent || '').replace(/\s+/g, ' ').trim();
+    const reglages = [...document.querySelectorAll('.a-button, a, button, [role="button"]')]
+      .find((b) => /^Paramètres d.abonnement Amazon Prime$/i.test(net(b)) && b.getClientRects().length);
+    if (!reglages) return;
+    let ligne = reglages.parentElement;
+    for (let i = 0; i < 25 && ligne && ligne !== document.body && !/Renouvellement/i.test(net(ligne)); i++) ligne = ligne.parentElement;
+    if (!ligne || ligne === document.body) return;
+    const texte = net(ligne);
+    if ((texte.match(/Renouvellement/gi) || []).length !== 1 || !/Essai gratuit/i.test(texte)) return;
+    // Le bouton d'Amazon est dans des boîtes qui ne contiennent que lui, et l'une d'elles emmène vers ses réglages au
+    // moindre clic : on se place après la plus grande.
+    let boite = reglages;
+    while (boite.parentElement !== ligne && net(boite.parentElement) === net(reglages)) boite = boite.parentElement;
+    boite.after(boutonGarder(ligne.querySelector('a[href*="/mm/pipeline/cancellation"]'), true));
+  }
+
+  // Le bouton de l'extension, avec le hibou qui montre que c'est elle qui le propose (Cyril, 2026-12-10). En colonne
+  // (page des abonnements), il prend la largeur de la colonne et son texte passe sur plusieurs lignes.
+  function boutonGarder(sortie, colonne) {
+    const cible = new URL(sortie?.getAttribute('href') || '/mm/pipeline/cancellation?ref=pc_em', location.origin);
+    cible.hash = MARQUE_GARDER;
+    const hote = document.createElement('plugin-amazon-garder');
+    const ombre = hote.attachShadow({ mode: 'closed' });
+    ombre.innerHTML = `
+      <style>
+        :host { all: initial; display: block; margin: 14px 20px; }
+        a { display: inline-flex; align-items: center; gap: 10px; padding: 5px 22px 5px 6px; border-radius: 100px;
+            background: #005ce6; color: #fff; text-decoration: none; font: 700 15px/1.3 "Amazon Ember", Arial, sans-serif;
+            box-shadow: 0 2px 5px rgba(15, 17, 17, .15); }
+        a:hover { background: #004bbd; }
+        a:focus-visible { outline: 2px solid #005ce6; outline-offset: 3px; }
+        img { display: block; width: 34px; height: 34px; flex: none; }
+        ${colonne ? `
+        :host { max-width: 190px; margin: 10px auto 0; container-type: inline-size; }
+        a { display: flex; box-sizing: border-box; width: 100%; gap: 8px; padding: 8px 16px 8px 8px; border-radius: 24px;
+            font-size: 13px; line-height: 1.35; }
+        img { width: 30px; height: 30px; }
+        /* Colonne étroite (petite fenêtre, ou panneau « Posez une question » d'Amazon ouvert) : le hibou passe au-dessus. */
+        @container (max-width: 160px) {
+          a { flex-direction: column; gap: 4px; padding: 8px 6px 12px; border-radius: 20px; font-size: 12px; text-align: center;
+              hyphens: auto; }
+        }` : ''}
+      </style><a lang="fr"><img alt=""><span></span></a>`;
+    const lien = ombre.querySelector('a');
+    lien.href = cible.href;
+    lien.querySelector('img').src = LOGO;
+    lien.querySelector('span').textContent = TEXTE_GARDER;
+    return hote;
+  }
+
+  let circuitIci = false;
+  let choixFait = false;
+  function suivreCircuit() {
+    // Arrivé par le bouton de l'extension : la marque est retirée de l'adresse et retenue pour cette page.
+    if (location.hash === MARQUE_GARDER) { circuitIci = true; history.replaceState(null, '', location.pathname + location.search); }
+    if (!circuitIci) return;
+    // Premier écran : on suit le lien « Continuer la rétractation » de la page elle-même (son adresse peut changer).
+    const suite = [...document.querySelectorAll('a[href*="/mm/pipeline/cancellation"]')]
+      .find((a) => /Continuer la rétractation/i.test(a.textContent || ''));
+    if (suite) {
+      const u = new URL(suite.getAttribute('href'), location.origin);
+      u.hash = MARQUE_GARDER;
+      circuitIci = false; // un seul départ
+      location.replace(u.href);
+      return;
+    }
+    // Écran de confirmation, pendant un essai seulement : « Annuler lors du renouvellement » est ouvert une seule fois,
+    // pour que l'acheteur puisse ensuite choisir l'autre option sans que l'extension la referme.
+    if (!/Essai de \d+ jours/i.test(document.body.textContent || '')) return;
+    if (!ligneGarder()) return;
+    if (!choixFait) ouvrirChoixGarder();
+    // Le bouton d'Amazon « Se termine le 9 janvier 2027 » apparaît en douceur quand le choix s'ouvre, puis le bleu de
+    // l'extension le remplit et un reflet le traverse (amazon.css) : la magie se voit sans ressembler à un bug
+    // (Cyril, 2026-12-11). À la fin, le hibou sort de derrière le bouton et dépasse de son bord.
+    for (const b of document.querySelectorAll('.a-button:not([data-caveat-bouton])')) {
+      if (!b.querySelector('input[type="submit"]') || !/^\s*Se termine le/i.test(b.textContent || '')) continue;
+      b.setAttribute('data-caveat-bouton', '');
+      b.append(hibouQuiDepasse());
+    }
+  }
+
+  // Le hibou de l'extension, dans son rond bleu, qui monte de derrière le bord haut du bouton et y reste à moitié
+  // caché, une fois l'animation du bouton finie (2,1 s). Sa fenêtre coupe tout ce qui est sous le bord du bouton.
+  // Il sort lentement, sans rebond (Cyril, 2026-12-11 : « sortir discrètement et remonter, simplement »).
+  function hibouQuiDepasse() {
+    const hote = document.createElement('plugin-amazon-coucou');
+    const ombre = hote.attachShadow({ mode: 'closed' });
+    ombre.innerHTML = `
+      <style>
+        :host { all: initial; position: absolute; right: 22px; bottom: 100%; width: 36px; height: 26px;
+                overflow: hidden; pointer-events: none; }
+        .rond { display: block; width: 32px; height: 32px; margin: 0 2px; border-radius: 50%; background: #005ce6;
+                transform: translateY(100%); animation: monte 1.2s 2.1s ease-out both; }
+        img { display: block; width: 26px; height: 26px; margin: 3px; }
+        @keyframes monte { to { transform: translateY(2px); } }
+      </style><span class="rond"><img alt=""></span>`;
+    ombre.querySelector('img').src = LOGO;
+    return hote;
+  }
+
+  const ligneGarder = () => [...document.querySelectorAll('a.a-accordion-row')]
+    .find((a) => /Annuler lors du renouvellement/i.test(a.textContent || ''));
+
+  // Le choix s'ouvre une seconde après l'arrivée, pour qu'on voie l'extension le faire (Cyril, 2026-12-11) ; la ligne
+  // s'éclaire alors un instant, comme sous un doigt. Amazon branche son accordéon un peu après l'affichage (relevé du
+  // 2026-12-11 : un clic trop tôt ne l'ouvre pas) : on réessaie toutes les demi-secondes, dix secondes au plus, et on
+  // s'arrête dès que l'acheteur clique lui-même sur un des choix. Un choix déjà ouvert ne se referme pas quand on le clique.
+  function ouvrirChoixGarder() {
+    choixFait = true;
+    let main = false;
+    let essais = 0;
+    addEventListener('click', (e) => { if (e.isTrusted && e.target.closest?.('.a-accordion-row')) main = true; }, true);
+    const essayer = () => {
+      const garder = ligneGarder();
+      if (main || !garder || garder.getAttribute('aria-expanded') === 'true' || ++essais > 20) return;
+      garder.click();
+      if (garder.getAttribute('aria-expanded') === 'true') {
+        garder.setAttribute('data-caveat-clic', '');
+        setTimeout(() => garder.removeAttribute('data-caveat-clic'), 900);
+        return;
+      }
+      setTimeout(essayer, 500);
+    };
+    setTimeout(essayer, 1000);
   }
 
   function retirerRebours(zone) {
@@ -1213,8 +1535,18 @@
   });
 
   if (estPagePrime(new URL(location.href))) masquerPagePrime(); // avant le premier affichage
+  // Le menu de l'extension recharge la page affichée quand on met en pause ou qu'on reprend.
+  try { chrome.runtime.onMessage.addListener((m) => { if (m?.type === 'recharger') location.reload(); }); } catch { /* rien */ }
   chargerMemoire().then(() => {
+    if (Number(lireLocal('pauseJusqua')) > Date.now()) {
+      pause = true;
+      document.documentElement.setAttribute('data-caveat-pause', ''); // amazon.css ne masque plus rien
+      document.documentElement.removeAttribute('data-caveat-prime');
+      return;
+    }
     verifier();
     quandPret(() => { observateur.observe(document.body, { childList: true, subtree: true }); nettoyer(); });
+    // Les fiches sponsorisées ne sont jugées qu'une fois la page lue en entier (voir rangerPubsMeritantes).
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => nettoyer(), { once: true });
   });
 })();

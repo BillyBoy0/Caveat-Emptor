@@ -1,3 +1,4 @@
+// Caveat Emptor, © 2026 Cyril Neau. Licence GNU GPL v3 uniquement : https://www.gnu.org/licenses/gpl-3.0.html
 // Plugin Amazon : va lire la fiche du même produit sur Amazon Allemagne, Italie et Espagne, pour comparer
 // le prix livraison en France comprise (demandé par Cyril le 2026-11-21).
 // Ces trois sites reconnaissent seuls un visiteur situé en France et affichent le vrai prix de livraison
