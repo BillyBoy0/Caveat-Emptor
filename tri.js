@@ -11,7 +11,9 @@
 // Pour la 0.11 (2026-12-11) : un menu sur l'icône de l'extension (menu.html), avec une pause de 30 minutes.
 // Pour la 0.11 (2026-12-12) : au paiement, le crédit n'est plus caché, sauf « Option Crédit » à 15 % quand la même
 // est proposée à 0 % juste à côté. L'assurance n'est plus refusée d'office : le hibou donne un conseil dans son panneau.
-// Préférences du menu (2026-12-12) : tri, suggestions, cookies, bandeau sous le prix et Google Lens s'éteignent.
+// Préférences du menu (2026-12-12) : suggestions, cookies, bandeau sous le prix et Google Lens s'éteignent.
+// Pour la 0.12 (2026-12-19), d'après les retours des utilisateurs : plus aucun produit caché à cause de ses avis, une barre
+// dans l'en-tête d'Amazon (marche / arrêt, réglages, cookies publicitaires), et chaque drapeau rouge se règle.
 // Règles du tri (rapport de recherche du 2026-11-20) :
 //  - n'agir que si l'adresse ne porte aucun tri, c'est-à-dire tant que personne n'a choisi ;
 //  - recharger avec location.replace, pour que « Retour » ne ramène pas sur la page non triée ;
@@ -32,7 +34,7 @@
   // de Chrome, « local » reste. Lus une fois au chargement de la page, puis tenus à jour ici et dans Chrome.
   // Jamais rien d'envoyé ailleurs.
   const memoire = { session: {}, local: {} };
-  let pause = false; // « Mettre en pause 30 minutes », dans le menu de l'extension (menu.js) : sur cette page, elle ne fait rien
+  let pause = false; // extension éteinte (marche / arrêt de la barre) : sur cette page, elle ne fait rien
   let sessionOk = false; // faux si le carnet de session n'a pas pu être ouvert : les garde-fous s'abstiennent alors d'agir
   const carnet = (c) => { try { return globalThis.chrome?.runtime?.id ? chrome.storage[c] : null; } catch { return null; } };
   const ranger = (c, objet) => { try { return carnet(c)?.set(objet).catch(() => {}) || Promise.resolve(); } catch { return Promise.resolve(); } };
@@ -41,10 +43,10 @@
   const lireLocal = (nom) => memoire.local[nom] ?? null;
   const ecrireLocal = (nom, v) => { memoire.local[nom] = v; return ranger('local', { [nom]: v }); };
   const oublierLocal = (nom) => { delete memoire.local[nom]; try { carnet('local')?.remove(nom).catch(() => {}); } catch { /* rien */ } };
-  // Préférences du menu de l'extension (menu.js, Cyril, 2026-12-12) : suggestions, cookies, bandeau, lens.
-  // Le tri n'en fait plus partie depuis le 2026-12-13 (Cyril) : il est toujours posé.
-  // Tout est allumé tant que la personne n'a rien éteint.
+  // Préférences (reglages.js) : `pref` pour celles qui sont allumées au départ, `choisi` pour celles qui sont éteintes
+  // au départ (assurance, crédit, essai Prime). Le tri n'en fait pas partie (Cyril, 2026-12-13) : il est toujours posé.
   const pref = (nom) => lireLocal('preferences')?.[nom] !== false;
+  const choisi = (nom) => lireLocal('preferences')?.[nom] === true;
 
   async function chargerMemoire() {
     try { memoire.local = (await carnet('local')?.get(null)) || {}; } catch { /* extension rechargée : carnet vide */ }
@@ -198,17 +200,23 @@
     return doc.querySelectorAll('input[type="radio"][name^="c-"][value="on"]:checked').length;
   }
 
+  // État lu en direct. Une page illisible lève une erreur : sans elle, on annoncerait à tort que tout est coupé.
+  async function lireEtatCookies() {
+    const doc = await lirePrefs();
+    if (REGLAGES_PUB.some((n) => !doc?.querySelector(`input[name="${n}"]`))) throw new Error('préférences illisibles');
+    const actifs = reglagesActifs(doc);
+    const tiers = actifs.includes('third-parties-switch');
+    const etat = { t: Date.now(), actif: actifs.length > 0, tiers, n: tiers ? await compterSocietes() : 0 };
+    ecrireLocal('cookiesPub', etat);
+    return etat;
+  }
+
   async function verifierCookiesPub() {
     const non = lireLocal('cookiesNon');
     if (non && Date.now() - non < 30 * JOUR) return;
     let etat = lireLocal('cookiesPub');
     if (!etat || Date.now() - etat.t > JOUR) {
-      try {
-        const actifs = reglagesActifs(await lirePrefs());
-        const n = actifs.includes('third-parties-switch') ? await compterSocietes() : 0;
-        etat = { t: Date.now(), actif: actifs.length > 0, n };
-        ecrireLocal('cookiesPub', etat);
-      } catch { return; } // page des préférences illisible : on ne propose rien
+      try { etat = await lireEtatCookies(); } catch { return; } // page des préférences illisible : on ne propose rien
     }
     if (etat.actif) afficherBandeauCookies(etat.n);
   }
@@ -227,7 +235,7 @@
       }
       donnees.append(bouton.name, bouton.value);
       await fetch(location.origin + (form.getAttribute('action') || PREFS_COOKIES), { method: 'POST', credentials: 'include', body: donnees });
-      return reglagesActifs(await lirePrefs()).length === 0;
+      return !(await lireEtatCookies()).actif;
     } catch { return false; }
   }
 
@@ -273,7 +281,6 @@
       boutons.hidden = true;
       texte.textContent = 'Je désactive vos cookies publicitaires…';
       if (await refuserEnArrierePlan()) {
-        ecrireLocal('cookiesPub', { t: Date.now(), actif: false, n: 0 });
         texte.textContent = 'C\'est fait : vos cookies publicitaires sont désactivés.';
         setTimeout(() => hote.remove(), 4000);
       } else {
@@ -285,7 +292,9 @@
   }
 
   function nettoyer() {
-    if (pause || !document.body) return;
+    if (!document.body) return;
+    poserBarre();
+    if (pause) return;
     if (pref('cookies')) refuserCookies();
     cookiesPublicitaires();
     const u = new URL(location.href);
@@ -311,18 +320,20 @@
   // Les produits signalés (drapeau rouge) passent en bas de la page, après les autres résultats,
   // dans leur ordre d'origine. Seulement dans la page affichée : Amazon charge les pages suivantes à part.
   // Les produits sans vendeur (2026-12-13) passent après eux, tout en bas.
+  // Si tous les autres portent un drapeau, ceux-ci gardent leur place et les produits sans vendeur passent après eux.
   // Une fois rangés, rien ne bouge plus, donc pas de boucle avec l'observateur.
-  function enBas(c) { return c.hasAttribute('data-plugin-amazon-signale') || c.hasAttribute('data-caveat-sans-vendeur'); }
+  // « Placer ces produits en bas de page » éteint : les produits signalés gardent leur place, ceux sans vendeur descendent.
+  const signale = (c) => c.hasAttribute('data-plugin-amazon-signale');
+  const sansVendeur = (c) => c.hasAttribute('data-caveat-sans-vendeur');
+  const enBas = (c) => sansVendeur(c) || (signale(c) && pref('drapeauxEnBas'));
   function descendreSignales(zone) {
     const cartes = [...zone.querySelectorAll(':scope > [data-component-type="s-search-result"]')];
     const sains = cartes.filter((c) => !enBas(c));
-    const dernier = sains[sains.length - 1];
+    const signales = cartes.filter((c) => enBas(c) && !sansVendeur(c));
+    const dernier = sains.at(-1) ?? signales.at(-1);
     if (!dernier) return;
-    const voulu = [
-      ...cartes.filter((c) => c.hasAttribute('data-plugin-amazon-signale') && !c.hasAttribute('data-caveat-sans-vendeur')),
-      ...cartes.filter((c) => c.hasAttribute('data-caveat-sans-vendeur')),
-    ];
-    const actuel = cartes.filter(enBas);
+    const voulu = [...(sains.length ? signales : []), ...cartes.filter(sansVendeur)];
+    const actuel = cartes.filter((c) => voulu.includes(c));
     const enPlace = actuel.every((c, i) => c === voulu[i])
       && !actuel.some((c) => dernier.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_PRECEDING);
     if (enPlace) return;
@@ -355,7 +366,8 @@
     }
     // Amazon pose data-cel-widget après coup, en recopiant cel_widget_id : on lit les deux, sinon un encart arrivé
     // avant son attribut passe entre les mailles (« Offres sur vos articles favoris » vu dans le panier, 2026-11-27).
-    for (const bloc of document.querySelectorAll('[data-cel-widget^="p13n-desktop-carousel"], [data-cel-widget^="p13n-desktop-list"], [cel_widget_id^="p13n-desktop-carousel"], [cel_widget_id^="p13n-desktop-list"]')) {
+    // `desktop-dp-lpo` : « Envisager ces articles alternatifs », en haut des fiches sans vendeur principal (2026-12-19).
+    for (const bloc of document.querySelectorAll('[id^="desktop-dp-lpo_feature_div"], [data-cel-widget^="p13n-desktop-carousel"], [data-cel-widget^="p13n-desktop-list"], [cel_widget_id^="p13n-desktop-carousel"], [cel_widget_id^="p13n-desktop-list"]')) {
       if (bloc.hasAttribute('data-plugin-amazon')) continue;
       const titre = bloc.querySelector('h1, h2, h3, .a-carousel-heading')?.textContent || '';
       if (titre && cacherSuggestions && !HISTORIQUE.test(titre)) cacher(bloc); // sans titre, le carrousel n'est pas fini de charger : on repassera
@@ -419,7 +431,7 @@
     if (document.readyState === 'loading') return;
     const visible = (c) => !c.hasAttribute('data-plugin-amazon') && !c.hasAttribute('data-caveat-pub');
     const normales = [...zone.querySelectorAll(':scope > [data-component-type="s-search-result"]')].filter(visible);
-    const notes = normales.filter((c) => !enBas(c))
+    const notes = normales.filter((c) => !signale(c) && !sansVendeur(c))
       .map(noteCarte).filter((n) => n != null).sort((a, b) => a - b);
     if (!notes.length) return;
     const mediane = notes[Math.floor(notes.length / 2)];
@@ -507,43 +519,45 @@
       if (/Rejoignez Prime/i.test(ligne.textContent || '') && !ligne.querySelector('.a-price')) cacher(ligne);
     }
 
-    // Avis : moins de 30, le produit part. Sinon un drapeau rouge prévient s'il y en a peu (moins de 50)
-    // ou si la note est parfaite (5,0). Les autres indices ne se lisent que sur la fiche produit.
     if (carte.hasAttribute('data-plugin-amazon')) return;
-    const avis = nombreAvis(carte);
-    if (avis < 30) return cacher(carte);
     // Sans vendeur (Cyril, 2026-12-13) : ni prix, ni « Aucune offre mise en avant … € » (relevé du 2026-12-13,
     // « casque bluetooth sans fil » trié par note : Sony WH-1000XM3, Bose QC35 II). Ce sont souvent d'anciens modèles
     // très bien notés que plus personne ne vend : le tri par note les ferait monter en tête. Ils passent tout en bas.
     carte.toggleAttribute('data-caveat-sans-vendeur', !carte.querySelector('.a-price')
       && !/\d,\d{2}\s?€/.test(carte.querySelector('[data-cy="secondary-offer-recipe"]')?.textContent || ''));
+    // Avis : un drapeau rouge prévient s'il n'y en a pas, ou peu (moins de 50). Jusqu'à la 0.11, un produit à moins de
+    // 30 avis était caché : trop radical, certaines recherches se vidaient (Cyril, 2026-12-18, retours d'utilisateurs).
+    // Les autres indices ne se lisent que sur la fiche produit. Une note sans nombre d'avis lisible : on ne dit rien.
     const raisons = [];
-    if (avis < 50) raisons.push(RAISONS.peu(avis));
-    if (noteCarte(carte) >= 5) raisons.push(RAISONS.parfaiteCarte());
-    if (raisons.length) carte.setAttribute('data-plugin-amazon-signale', ''); // pour les faire descendre
     const lien = lienAvis(carte);
-    if (lien && raisons.length) {
+    if (lien) {
+      const avis = nombreAvis(carte);
+      if (avis < 50 && pref('drapeauPeu')) raisons.push(RAISONS.peu(avis));
+    } else if (noteCarte(carte) === null && pref('drapeauAucun')) raisons.push(RAISONS.aucun());
+    // « Afficher dans les recherches » éteint : pas de drapeau, donc pas de déplacement non plus (Cyril, 2026-12-19).
+    const signaler = raisons.length > 0 && pref('drapeauxRecherche');
+    carte.toggleAttribute('data-plugin-amazon-signale', signaler); // pour les faire descendre
+    if (!signaler) return;
+    if (lien) {
       poserDrapeau(lien, raisons);
       ecrireIndices(carte.querySelector('[data-cy="reviews-block"]'), raisons);
-    }
+    } else signalerSansAvis(carte.querySelector('[data-cy="title-recipe"]'), raisons);
   }
 
   // Textes de la bulle du drapeau : des faits lus sur la page, jamais « faux avis ».
-  // Repères mesurés le 2026-11-21 sur 35 fiches : aucun produit de marque connue ne dépasse 85 % de 5 étoiles,
-  // et tous n'affichent que des achats vérifiés ; les petits produits récents montent à 95-100 % ou n'ont que des avis Vine.
   // Chaque raison a une version courte, écrite sous la note, et une version longue, dans la bulle du drapeau.
-  // « Pas d'avis de France » n'a pas de version courte : il reste dans la bulle.
+  // Deux indices retirés pour la 0.12 (Cyril, 2026-12-19). « Note parfaite » : sur 192 résultats triés par note, un seul
+  // produit d'au moins 50 avis avait 5,0, un livre d'éveil ; un Lego à 14 000 avis a déjà 91 % de 5 étoiles. « Peu d'avis
+  // de France » : la fiche ne montre qu'une quinzaine d'avis, ceux de France en premier, jamais la répartition par pays.
   const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? 's' : ''}`;
   const RAISONS = {
+    aucun: () => ({ court: 'Aucun avis', long: "Personne n'a encore donné son avis : rien ne permet de juger le produit." }),
     peu: (n) => ({ court: `Seulement ${n} avis`, long: `Seulement ${n} avis : sur si peu d'avis, quelques avis achetés ou offerts suffisent à gonfler la note.` }),
-    parfaiteCarte: () => ({ court: 'Note parfaite, inhabituelle', long: 'Note de 5,0 : presque uniquement des 5 étoiles. Les produits établis dépassent rarement 85 % de 5 étoiles.' }),
-    parfaite: (p) => ({ court: `${p} % de 5 étoiles, inhabituel`, long: `${p} % de 5 étoiles : les produits établis dépassent rarement 85 %.` }),
     offerts: (n, verifies, vine) => (vine
       ? { court: 'Avis surtout sur produits offerts', long: `Sur ${n} avis affichés, ${vine} viennent de testeurs qui ont reçu le produit gratuitement (programme Vine d'Amazon, payé par le vendeur). Achats vérifiés : ${verifies}.` }
       : { court: "Peu d'achats vérifiés", long: `Sur ${n} avis affichés, seulement ${pluriel(verifies, 'achat vérifié')}.` }),
-    france: (f) => ({ court: null, long: f === 0
-      ? "Aucun avis de France : les avis viennent d'acheteurs d'autres pays."
-      : `Seulement ${f} avis de France : les autres viennent d'acheteurs d'autres pays.` }),
+    uneEtoile: (p) => ({ court: `${p} % de 1 étoile`, long: `${p} % de 1 étoile : une moyenne correcte peut cacher un produit qui déçoit ou tombe souvent en panne.` }),
+    retours: () => ({ court: 'Souvent retourné', long: 'Amazon le signale lui-même sur la fiche : ce produit est renvoyé plus souvent que les autres.' }),
   };
 
   // Les versions courtes, écrites en petit sous la ligne de la note (`apres`). Mises à jour comme le drapeau.
@@ -564,6 +578,16 @@
     }
     const texte = courts.join(' · ');
     if (hote.ecrit.textContent !== texte) hote.ecrit.textContent = texte;
+    return hote;
+  }
+
+  // Sans aucun avis, Amazon n'affiche ni étoiles ni lien où accrocher le drapeau : « Aucun avis » s'écrit à leur place,
+  // sous le titre, avec le drapeau sur la même ligne.
+  function signalerSansAvis(apres, raisons) {
+    const ligne = ecrireIndices(apres, raisons);
+    if (!ligne) return;
+    ligne.style.display = 'inline-block';
+    poserDrapeau(ligne, raisons);
   }
 
   // Note moyenne affichée sur une fiche de résultat (« 4,9 sur 5 étoiles »). null si absente.
@@ -643,34 +667,46 @@
 
   // ---------- La fiche produit ----------
 
-  // Drapeau de la fiche, à côté du nombre d'avis : mêmes règles que dans les résultats, plus ce que seule
-  // la fiche montre (part de 5 étoiles, avis sur produit offert, pays des avis).
+  // Part des avis à 1 étoile, en %. Amazon a changé l'affichage (relevé du 2026-12-19) : le nombre se lit maintenant dans
+  // l'étiquette de la barre (« 1 étoile représente 5 % des évaluations »), avant dans le tableau (« 1 étoile 5 % »).
+  function partUneEtoile() {
+    const barre = [...document.querySelectorAll('#averageCustomerReviewsAnchor [aria-label], #customerReviews [aria-label]')]
+      .map((e) => (e.getAttribute('aria-label') || '').match(/(?:^|\D)1\s+étoile\s+représente\s+(\d+)\s*%/)).find(Boolean);
+    const tableau = document.querySelector('#histogramTable, [data-hook="histogram"], #cm_cr_dp_d_rating_histogram')?.textContent || '';
+    const p = parseInt((barre || tableau.match(/(?:^|\D)1\s+étoile\s*(\d+)\s*%/) || [])[1], 10);
+    return Number.isFinite(p) ? p : null;
+  }
+
+  // Drapeau de la fiche, à côté du nombre d'avis : mêmes règles que dans les résultats, plus ce que seule la fiche
+  // montre (achats vérifiés, part des avis à 1 étoile, mention « Fréquemment retourné » d'Amazon).
   function drapeauFiche() {
+    if (!pref('drapeauxFiche')) return;
     const lien = document.querySelector('#acrCustomerReviewLink');
-    if (!lien) return;
     const total = parseInt((document.querySelector('#acrCustomerReviewText')?.textContent || '').replace(/\D/g, ''), 10) || 0;
     const raisons = [];
-    if (total && total < 50) raisons.push(RAISONS.peu(total));
-    const histo = document.querySelector('#histogramTable, [data-hook="histogram"], #cm_cr_dp_d_rating_histogram')?.textContent || '';
-    const cinq = parseInt((histo.match(/5\s+étoiles\s*(\d+)\s*%/) || [])[1], 10);
-    if (cinq >= 95) raisons.push(RAISONS.parfaite(cinq));
+    if (total && total < 50 && pref('drapeauPeu')) raisons.push(RAISONS.peu(total));
     const avis = [...document.querySelectorAll('[data-hook="review"]')];
-    if (avis.length >= 5) {
+    if (avis.length >= 5 && pref('drapeauVerifies')) {
       const verifies = avis.filter((a) => a.querySelector('[data-hook="avp-badge"], [data-hook="avp-badge-linkless"]')).length;
       const vine = avis.filter((a) => /Club des Testeurs|sur un produit gratuit/i.test(a.textContent || '')).length;
       if (verifies < avis.length / 2) raisons.push(RAISONS.offerts(avis.length, verifies, vine));
     }
-    // Peu ou pas d'avis de France : ne lève pas le drapeau à lui seul (une marque sérieuse peut se vendre
-    // surtout ailleurs), seulement ajouté quand un autre indice l'a levé. Amazon affiche d'abord ceux de France.
-    if (raisons.length && avis.length) {
-      const zone = document.querySelector('#customer-reviews_feature_div')?.textContent || '';
-      const fr = /Il y a 0 commentaire de France/.test(zone) ? 0
-        : avis.filter((a) => /(laissé|Commenté) en France/.test(a.querySelector('[data-hook="review-date"]')?.textContent || '')).length;
-      if (fr < 3) raisons.push(RAISONS.france(fr));
-    }
-    if (raisons.length) {
+    // Sous 50 avis, quelques mécontents suffisent à dépasser 15 % : le nombre d'avis prévient déjà.
+    const mauvais = partUneEtoile();
+    if (total >= 50 && mauvais >= 15 && pref('drapeauUneEtoile')) raisons.push(RAISONS.uneEtoile(mauvais));
+    if (pref('drapeauRetours') && [...document.querySelectorAll('[class*="ripers-hrr-badge-title"]')]
+      .some((e) => /Fréquemment retourné/i.test(e.textContent || ''))) raisons.push(RAISONS.retours());
+
+    // Le bloc de la note, sous le titre. Vide une fois la page chargée, sans un seul avis plus bas : il n'y en a aucun.
+    const bloc = document.querySelector('#averageCustomerReviews_feature_div');
+    if (lien) {
+      if (!raisons.length) return;
       poserDrapeau(lien, raisons);
-      ecrireIndices(document.querySelector('#averageCustomerReviews_feature_div'), raisons);
+      ecrireIndices(bloc, raisons);
+    } else if (bloc && document.readyState === 'complete' && !bloc.textContent.trim() && !avis.length
+      && !/évaluations? globale/i.test(document.querySelector('#customerReviews')?.textContent || '')) {
+      if (pref('drapeauAucun')) raisons.unshift(RAISONS.aucun());
+      if (raisons.length) signalerSansAvis(bloc, raisons);
     }
   }
 
@@ -1031,6 +1067,7 @@
   }
 
   let abonnementVerifie = false;
+  let dernierRefus = 0;
   function nettoyerFiche() {
     // Fausse réduction : même règle que dans les résultats.
     const zonePrix = document.querySelector('#corePriceDisplay_desktop_feature_div');
@@ -1084,7 +1121,17 @@
 
     // Assurance proposée après « Ajouter au panier » (« Protection Produit ») : refusée d'office du 2026-11-21 au
     // 2026-12-12. Depuis, l'acheteur choisit lui-même, pour ne pas déranger ceux qui aiment la prendre (Cyril), et
-    // l'extension donne un conseil à côté de « Protégez ce produit : » (annoterAssurance).
+    // l'extension donne un conseil à côté de « Protégez ce produit : » (annoterAssurance). Depuis la 0.12, le refus
+    // d'office revient pour qui allume « Refuser l'assurance à ma place » : un seul clic par ouverture du panneau
+    // (jamais deux ajouts), sur la version du bouton qui est affichée (« -eu-enhanced », « -ld »…).
+    if (choisi('refuserAssurance')) {
+      const nonMerci = [...document.querySelectorAll('[id^="attachSiNoCoverage"], [id^="siNoCoverage"]')]
+        .find((e) => !e.id.endsWith('-announce') && e.offsetWidth > 0);
+      if (nonMerci && Date.now() - dernierRefus > 3000) {
+        dernierRefus = Date.now();
+        (nonMerci.querySelector('input') || nonMerci).click();
+      }
+    }
     for (const libelle of document.querySelectorAll('[id^="attach-warranty-container"] .a-color-secondary')) {
       if (/^\s*Protégez ce produit/i.test(libelle.textContent || '') && libelle.offsetWidth > 0) annoterAssurance(libelle);
     }
@@ -1231,6 +1278,7 @@
 
   // Récapitulatif avant paiement (« Passez votre commande ») : Prime revient (encart retiré par amazon.css, et option
   // de livraison Prime, annotée), avec un compte à rebours et « X achetés au cours du mois dernier ».
+  const MOYEN_DE_PAIEMENT = '#payment-option-text-default, #selected-payment-method-_default';
   const BLOCS_PAIEMENT = '#placeOrder, #subtotals, #checkout-delivery-address-panel, #checkout-payment-option-panel';
   function nettoyerPaiement() {
     // Payer en plusieurs fois reste possible depuis le 2026-12-12 : « Paiement en plusieurs fois disponible avec
@@ -1246,21 +1294,43 @@
       const credit = modes.find((m) => /^Option Crédit avec Cofidis$/i.test(nom(m)));
       const gratuite = modes.find((m) => /^Option Crédit Unique/i.test(nom(m))
         && /(?<![\d,.])0\s?%\s*d.int[ée]r[êe]ts|sans frais/i.test(m.textContent || '')); // texte collé au nom : pas de \b
-      if (credit && gratuite && !credit.querySelector('[data-testid^="selected-"]')) cacher(credit);
+      const choisie = (m) => m.querySelector('[data-testid^="selected-"]');
+      if (credit && gratuite && !choisie(credit)) cacher(credit);
+      if (choisi('cacherCredit')) {
+        for (const m of modes) if (/^Option Crédit|\d\s*fois|plusieurs fois/i.test(nom(m)) && !choisie(m)) cacher(m);
+      }
+    }
+    // « Cacher le paiement en plusieurs fois », éteint au départ : les deux messages du récapitulatif partent aussi.
+    // Contrôlés par leur texte, pour ne jamais cacher le moyen de paiement choisi ni son lien « Modifier ».
+    if (choisi('cacherCredit')) {
+      for (const el of document.querySelectorAll('#best-installment-plan-messages-payment-summary, #best-installment-plan-offer-message')) {
+        if (!el.querySelector(MOYEN_DE_PAIEMENT) && /plusieurs fois|Cofidis|financement|mensualit/i.test(el.textContent || '')) cacher(el);
+      }
+      const financement = document.querySelector('#change-payment-plan-redirect-to-psp');
+      if (financement && /financement|plusieurs fois/i.test(financement.textContent || '')) {
+        const ligne = financement.parentElement;
+        const seule = ligne && (ligne.textContent || '').trim().length < 60 && !ligne.querySelector(MOYEN_DE_PAIEMENT);
+        cacher(seule ? ligne : financement);
+      }
     }
 
     // Option de livraison « Livraison Prime gratuite » : la choisir lance l'essai Prime. Elle reste depuis le 2026-12-10,
     // parce que c'est un choix de l'acheteur (Cyril : « ça reste des choix conscients de l'acheteur »), mais le prix
     // d'après l'essai est écrit à côté, avec le hibou et son astuce (annoterEssaiPrime). On remonte de la pastille
     // jusqu'à la ligne de son bouton radio. Sans bouton radio, ce n'est pas un choix mais une publicité : elle part.
+    // Avec « Cacher la livraison avec essai Prime » (éteint au départ), la ligne part aussi, sauf si elle est déjà cochée
+    // ou si c'est la seule livraison proposée.
     const pastille = document.querySelector('#isoa-badge-text');
     if (pastille) {
       let ligne = pastille;
       while (ligne.parentElement && ligne.parentElement !== document.body
         && ligne.parentElement.querySelectorAll('input[type="radio"]').length <= 1
         && !ligne.parentElement.querySelector(BLOCS_PAIEMENT)) ligne = ligne.parentElement;
-      if (ligne.querySelector('input[type="radio"]')) annoterEssaiPrime(pastille);
-      else cacher(pastille);
+      const radio = ligne.querySelector('input[type="radio"]');
+      const autres = (ligne.parentElement?.querySelectorAll('input[type="radio"]').length || 0) > 1;
+      if (!radio) cacher(pastille);
+      else if (choisi('cacherEssaiPrime') && !radio.checked && autres) cacher(ligne);
+      else annoterEssaiPrime(pastille);
     }
 
     // Compte à rebours sous la date (« Livraison 26 nov. 2026 si vous commandez dans les 2 h et 23 min ») :
@@ -1528,6 +1598,160 @@
     }
   }
 
+  // ---------- La barre dans l'en-tête d'Amazon ----------
+  // Demandée par Cyril le 2026-12-18 : ouvrir le menu de l'icône, tout en haut du navigateur, était pénible. Elle prend le
+  // bout de la deuxième ligne de l'en-tête (#nav-main), où Amazon met une publicité qui change (Prime Video, cadeaux…).
+  // amazon.css réserve la place et retire toute la case de droite, quel que soit son contenu ; la barre ne s'appuie donc pas
+  // sur la publicité. Cette ligne est rangée devant la page mais derrière les menus et les fenêtres d'Amazon.
+  // Sans cette ligne (paiement, connexion), pas de barre. Les réglages ne sont plus qu'ici : le menu de l'icône sert à
+  // signaler, proposer et noter (Cyril, 2026-12-19).
+  let barre = null;
+  function poserBarre() {
+    const ligne = document.querySelector('#nav-main');
+    if (!ligne || barre?.parentElement === ligne) return;
+    barre ??= creerBarre();
+    ligne.append(barre);
+  }
+
+  function creerBarre() {
+    const { HTML, STYLE, PIED, relire, brancher, allumer } = globalThis.caveatReglages;
+    const hote = document.createElement('caveat-barre');
+    const ombre = hote.attachShadow({ mode: 'closed' });
+    // `will-change` donne à la barre sa propre couche. Sans lui, ce qui dépasse sous la ligne (panneau, bulle) agrandit celle
+    // d'Amazon, que Chrome peint alors trop haut de quelques pixels, en bleu nuit (vu par Cyril le 2026-12-19).
+    ombre.innerHTML = `
+      <style>
+        :host { all: initial; position: absolute; top: 0; right: 0; height: 100%; z-index: 50; will-change: transform; color: #14213d;
+                font: 400 14px/1.35 "Segoe UI", system-ui, sans-serif; }
+        ${STYLE}
+        .tout { height: 100%; }
+        .zone { display: flex; align-items: stretch; height: 100%; padding: 0 22px 0 calc(var(--biais) + 12px); background: var(--bleu);
+                color: #fff; clip-path: polygon(var(--biais) 0, 100% 0, 100% 100%, 0 100%); transition: background-color .35s; }
+        .nom { display: flex; align-items: center; gap: 9px; padding: 0 14px 0 0; border: 0; background: none; font-weight: 600;
+               letter-spacing: -.005em; white-space: nowrap; }
+        .nom img { align-self: flex-end; width: 42px; height: 42px; margin: 0 0 -11px; transition: transform .45s ease-out; }
+        .nom svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
+                   stroke-linejoin: round; opacity: .8; transition: transform .25s; }
+        .nom[aria-expanded="true"] svg { transform: rotate(180deg); }
+        .trait { align-self: center; width: 1px; height: 20px; margin-right: 18px; background: rgba(255, 255, 255, .45); transform: skewX(var(--angle)); }
+        .zone input { align-self: center; background: rgba(255, 255, 255, .28); }
+        .zone input:checked { background: #fff; }
+        .zone input:checked::before { background: var(--bleu); }
+        .zone :focus-visible { outline-color: #fff; outline-offset: -3px; }
+        .zone input:focus-visible { outline-offset: 2px; }
+        .eteint .zone { background: #4d5b73; }
+        .eteint .nom img { transform: translateY(15px); }
+        .panneau { position: absolute; top: 100%; right: 0; width: 400px; max-height: calc(100vh - 110px); overflow: auto;
+                   overscroll-behavior: contain; background: #fff; border-radius: 0 0 0 12px; box-shadow: 0 14px 34px rgba(20, 33, 61, .22);
+                   clip-path: inset(0 -40px 100% -40px); visibility: hidden;
+                   transition: clip-path .28s cubic-bezier(.2, .7, .2, 1), visibility 0s .28s; }
+        .ouvert .panneau { clip-path: inset(0 -40px -60px -40px); visibility: visible;
+                           transition: clip-path .28s cubic-bezier(.2, .7, .2, 1), visibility 0s; }
+        .alerte { display: flex; align-items: center; gap: 14px; margin-top: 8px; padding: 12px 22px 12px 26px; background: #fdecee;
+                  color: #8f0a28; transition: background-color .3s, color .3s; }
+        .alerte.calme { background: var(--survol); color: var(--encre); }
+        .nombre { font-size: 30px; line-height: 1; font-weight: 700; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+        .alerte p { flex: 1; margin: 0; line-height: 1.3; }
+        .alerte strong { display: block; font-weight: 600; }
+        .alerte p span { display: block; font-size: 12px; }
+        .agir { flex: none; text-align: center; }
+        .agir small { margin-top: 4px; color: inherit; }
+        .agir button { padding: 7px 14px; border: 0; border-radius: 4px; background: #cc0c39; color: #fff; font-weight: 600; font-size: 13px;
+                       transform: skewX(var(--angle)); transition: background-color .2s; }
+        .agir button:hover { background: #a80a2f; }
+        .agir i { display: block; font-style: normal; transform: skewX(calc(-1 * var(--angle))); }
+        .eteint .alerte { display: none; }
+        .bulle { right: 412px; transform: translateY(-50%); }
+      </style>
+      <div class="tout">
+        <div class="zone">
+          <button class="nom" type="button" aria-expanded="false" aria-controls="panneau"><img src="${LOGO}" alt="">Caveat Emptor<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.2 5 6.8l3.5-3.6"/></svg></button>
+          <span class="trait"></span>
+          <input type="checkbox" role="switch" class="general" aria-label="Allumer ou éteindre Caveat Emptor">
+        </div>
+        <div class="panneau" id="panneau">
+          ${HTML}
+          <div class="alerte calme" hidden><b class="nombre"></b><p role="status"><strong></strong><span></span></p>
+            <div class="agir"><button type="button"><i>Tout couper</i></button><small>en un clic</small></div></div>
+          ${PIED}
+        </div>
+        <div class="bulle" role="tooltip"></div>
+      </div>`;
+    const tout = ombre.querySelector('.tout');
+    const nom = ombre.querySelector('.nom');
+    const panneau = ombre.querySelector('.panneau');
+    const general = ombre.querySelector('.general');
+    general.checked = !pause;
+    tout.classList.toggle('eteint', pause);
+
+    // Un réglage changé s'applique en rechargeant la page, une fois le panneau refermé : on peut en changer plusieurs.
+    let change = false;
+    const { cacherBulle: rangerBulle } = brancher(ombre, {
+      change: () => { change = true; },
+      placer(bulle, rang) { // à gauche du panneau, à la hauteur du rang
+        const r = rang.getBoundingClientRect();
+        bulle.style.top = r.top + r.height / 2 - hote.getBoundingClientRect().top + 'px';
+      },
+    });
+    panneau.addEventListener('scroll', rangerBulle, { passive: true });
+
+    const ouvert = () => tout.classList.contains('ouvert');
+    function ouvrir(oui) {
+      if (oui === ouvert()) return;
+      rangerBulle();
+      tout.classList.toggle('ouvert', oui);
+      nom.setAttribute('aria-expanded', oui);
+      if (oui) { relire(ombre); if (!pause) montrerCookies(ombre.querySelector('.alerte')); }
+      else if (change) location.reload();
+    }
+    nom.addEventListener('click', () => ouvrir(!ouvert()));
+    // Fermé par un clic ailleurs ou par Échap. Un clic sur un lien ouvre sa page : inutile de recharger celle-ci.
+    document.addEventListener('click', (e) => {
+      if (e.composedPath().includes(hote)) return;
+      if (e.target instanceof Element && e.target.closest('a[href]')) change = false;
+      ouvrir(false);
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ouvert()) { nom.focus(); ouvrir(false); } });
+
+    general.addEventListener('change', async () => {
+      tout.classList.toggle('eteint', !general.checked);
+      await allumer(general.checked);
+      setTimeout(() => location.reload(), 350); // le temps de voir le hibou bouger
+    });
+    return hote;
+  }
+
+  // Cookies publicitaires, en bas du panneau. Le nombre d'entreprises est compté en direct dans les réglages d'Amazon à
+  // chaque ouverture, jamais écrit d'avance (Cyril, 2026-12-19 : « j'ai pas envie […] que je mente »). S'il est illisible,
+  // la phrase se passe de nombre ; si l'état lui-même est illisible, rien ne s'affiche.
+  async function montrerCookies(alerte) {
+    const [nombre, fort, petit, agir] = ['.nombre', 'strong', 'p span', '.agir'].map((s) => alerte.querySelector(s));
+    const ecrireAlerte = (n, phrase, detail, calme) => {
+      nombre.hidden = n === null;
+      nombre.textContent = n ?? '';
+      fort.textContent = phrase;
+      petit.textContent = detail;
+      agir.hidden = calme;
+      alerte.classList.toggle('calme', calme);
+      alerte.hidden = false;
+    };
+    const montrer = ({ actif, tiers, n }) => {
+      if (!actif) ecrireAlerte(0, 'entreprise de publicité autorisée à vous suivre', 'Cookies publicitaires coupés.', true);
+      else if (n) ecrireAlerte(n, `entreprise${n > 1 ? 's' : ''} de publicité autorisée${n > 1 ? 's' : ''} à vous suivre`, 'Cookies publicitaires activés.', false);
+      else if (tiers) ecrireAlerte(null, 'Des entreprises de publicité sont autorisées à vous suivre', 'Cookies publicitaires activés.', false);
+      else ecrireAlerte(null, 'Amazon utilise vos cookies pour ses publicités', 'Cookies publicitaires activés.', false);
+    };
+    agir.querySelector('button').onclick = async () => {
+      agir.hidden = true;
+      petit.textContent = 'Je les coupe…';
+      if (!await refuserEnArrierePlan()) { location.href = location.origin + PREFS_COOKIES + '#caveat-refuser'; return; }
+      document.querySelector('caveat-cookies')?.remove(); // le bandeau du bas pose la même question
+      montrer({ actif: false });
+    };
+    if (alerte.hidden) ecrireAlerte(null, 'Cookies publicitaires', 'Vérification…', true);
+    try { montrer(await lireEtatCookies()); } catch { alerte.hidden = true; }
+  }
+
   // Les résultats arrivent et changent après coup (chargement, changement de tri) : on repasse à chaque ajout.
   let attente = null;
   const observateur = new MutationObserver(() => {
@@ -1535,18 +1759,18 @@
   });
 
   if (estPagePrime(new URL(location.href))) masquerPagePrime(); // avant le premier affichage
-  // Le menu de l'extension recharge la page affichée quand on met en pause ou qu'on reprend.
-  try { chrome.runtime.onMessage.addListener((m) => { if (m?.type === 'recharger') location.reload(); }); } catch { /* rien */ }
   chargerMemoire().then(() => {
-    if (Number(lireLocal('pauseJusqua')) > Date.now()) {
+    if (lireLocal('pauseJusqua')) oublierLocal('pauseJusqua'); // la pause de 30 minutes de la 0.11
+    if (lireLocal('eteint')) {
       pause = true;
       document.documentElement.setAttribute('data-caveat-pause', ''); // amazon.css ne masque plus rien
       document.documentElement.removeAttribute('data-caveat-prime');
-      return;
     }
     verifier();
     quandPret(() => { observateur.observe(document.body, { childList: true, subtree: true }); nettoyer(); });
     // Les fiches sponsorisées ne sont jugées qu'une fois la page lue en entier (voir rangerPubsMeritantes).
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => nettoyer(), { once: true });
+    // « Aucun avis » sur une fiche ne se juge qu'une fois la page complète (voir drapeauFiche).
+    if (document.readyState !== 'complete') addEventListener('load', () => nettoyer(), { once: true });
   });
 })();

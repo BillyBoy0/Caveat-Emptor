@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Caveat Emptor",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Reprenez le contrôle sur amazon.fr, l'extension neutralise les techniques qui exploitent vos réflexes d'achat.",
   "icons": {
     "16": "icones/icone-16.png",
@@ -24,7 +24,7 @@
   "content_scripts": [
     {
       "matches": ["https://www.amazon.fr/*"],
-      "js": ["tri.js"],
+      "js": ["reglages.js", "tri.js"],
       "css": ["amazon.css"],
       "run_at": "document_start"
     }

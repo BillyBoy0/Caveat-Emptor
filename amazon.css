@@ -1,7 +1,7 @@
 /* Caveat Emptor, © 2026 Cyril Neau. Licence GNU GPL v3 uniquement : https://www.gnu.org/licenses/gpl-3.0.html */
 /* Plugin Amazon : ce que l'extension retire.
    Les annonces sont masquées dès l'affichage (sans clignotement) ; le reste est repéré par tri.js. */
-/* Pendant la pause de 30 minutes (menu de l'extension), tri.js marque la page et plus rien n'est masqué. */
+/* Extension éteinte (marche / arrêt) : tri.js marque la page et plus rien n'est masqué, sauf la case de la barre. */
 html:not([data-caveat-pause]) {
 [data-plugin-amazon="cache"],
 /* Une fiche sponsorisée qui mérite sa place (data-caveat-pub="gardee", voir tri.js) reste affichée, sans sa mention. */
@@ -41,6 +41,18 @@ html:not([data-caveat-pause]) {
 #dp [id*="twister"] .a-text-price[data-a-strike="true"] {
   display: none !important;
 }
+}
+
+/* En-tête d'Amazon, deuxième ligne (0.12) : la case de droite, où tourne une publicité, laisse sa place à la barre de
+   l'extension (tri.js, creerBarre). On retire la case entière, jamais une publicité précise : son contenu change. La marge
+   réserve la place même les jours sans publicité, pour que les liens d'Amazon ne passent pas sous la barre. */
+#nav-main {
+  position: relative;
+  box-sizing: border-box;
+  padding-right: 290px !important;
+}
+#nav-main > .nav-right {
+  display: none !important;
 }
 
 /* Page Prime entre le panier et le paiement : masquée le temps que tri.js clique « Non, merci ». */

@@ -12,13 +12,13 @@ Une extension gratuite qui retire les pièges commerciaux d'amazon.fr et vous do
 
 ## Ce que ça fait
 
-**Protéger. Achetez sans pression.** Plus de comptes à rebours, de « stock limité », de badges commerciaux, de faux prix conseillés ni de publicités. La bannière des cookies est refusée à votre place.
+**Protéger. Achetez sans pression.** Plus de comptes à rebours, de « stock limité », de badges commerciaux ni de faux prix conseillés. La bannière des cookies est refusée à votre place.
 
-**Éclairer. Les bonnes informations pour mieux choisir.** Les recherches sont classées par note, les produits à moins de 30 avis écartés, et un drapeau rouge signale les avis à prendre avec précaution.
+**Éclairer. Les bonnes informations pour mieux choisir.** Les publicités sont écartées, les recherches classées par note, et un drapeau rouge signale les produits à prendre avec précaution : trop peu d'avis, peu d'achats vérifiés, beaucoup d'avis à 1 étoile, retours fréquents.
 
 **Économiser. Et si vous pouviez payer moins cher ?** Sous le prix : l'historique des prix depuis la mise en vente, et le même produit chez Amazon Allemagne, Italie et Espagne, livraison en France comprise.
 
-Un clic sur l'icône : pause de 30 minutes, signaler un bug ou proposer une idée, noter l'extension, et quatre préférences à éteindre une par une.
+Une barre dans l'en-tête d'Amazon : allumer ou éteindre l'extension, régler chaque drapeau, vérifier ses cookies publicitaires.
 
 ## Vos données
 
